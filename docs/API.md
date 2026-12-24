@@ -139,6 +139,9 @@ Returns a paginated list of past analyses with summary metrics.
 `GET /api/analyses/{id}`
 
 Returns the full analysis state including all metrics from the 7-stage pipeline.
+The `result.report_json` field contains the schema-validated architectural and risk assessment; `report_text` is Markdown rendered from that same validated object for download compatibility.
+
+The structured report contains `headline`, `health` (`rating`, nullable `score`, and `rationale`), `purpose`, `architecture` (`components`, `dependencies`, and `design_observations`), `strengths`, `concerns`, `key_insights`, `roadmap` (`30_days`, `60_days`, `90_days`), and `limitations`. Missing evidence remains unavailable rather than being presented as a measured zero.
 
 **Response:**
 ```json
@@ -150,7 +153,7 @@ Returns the full analysis state including all metrics from the 7-stage pipeline.
   "stage": "complete",
   "percent": 100,
   "error": null,
-  "report_text": "## 1. What This Codebase Does\n...",
+  "report_text": "# Repository assessment\n...",
   "report_status": "completed",
   "created_at": "2026-11-19T09:12:00Z",
   "completed_at": "2026-11-19T09:12:58Z",
@@ -181,6 +184,26 @@ Returns the full analysis state including all metrics from the 7-stage pipeline.
     "churn": {
       "stats": {"total_commits": 142, "unique_authors": 18, "repo_age_days": 4200},
       "most_churned": [{"path": "src/markupsafe/__init__.py", "commits": 73, "authors": 12, "last_changed": "2024-02-15"}]
+    },
+    "report_json": {
+      "headline": "Measured findings headline",
+      "health": {"rating": "Watch", "score": null, "rationale": "Evidence-based rationale."},
+      "purpose": {
+        "summary": "Purpose supported by supplied evidence.",
+        "problem_solved": "Unavailable when repository evidence does not establish this.",
+        "primary_functionality": []
+      },
+      "architecture": {
+        "summary": "Architecture findings.",
+        "components": [],
+        "dependencies": [],
+        "design_observations": []
+      },
+      "strengths": [],
+      "concerns": [],
+      "key_insights": [],
+      "roadmap": {"30_days": [], "60_days": [], "90_days": []},
+      "limitations": []
     },
     "hotspots": {
       "hotspots": [
@@ -222,14 +245,25 @@ data: {"stage": "complete", "percent": 100, "message": "Analysis finished succes
 `POST /api/analyses/{id}/rerun-report`
 
 Re-triggers LLM summary generation using cached metrics in the database without recloning the repository.
+The response includes the validated `report_json`, rendered `report_text`, report status, and diagnostics.
 
 **Response:**
 ```json
 {
   "id": "e0a7f160-b883-43c2-8404-58674d82522b",
-  "status": "completed",
+  "report_json": {
+    "headline": "Evidence-based summary",
+    "health": {"rating": "Watch", "score": null, "rationale": "Static metrics only."},
+    "purpose": {"summary": "Measured purpose.", "problem_solved": "", "primary_functionality": []},
+    "architecture": {"summary": "Graph-based overview.", "components": [], "dependencies": [], "design_observations": []},
+    "strengths": [],
+    "concerns": [],
+    "key_insights": [],
+    "roadmap": {"30_days": [], "60_days": [], "90_days": []},
+    "limitations": []
+  },
   "report_status": "completed",
-  "report_text": "## 1. What This Codebase Does\n..."
+  "report_text": "# Evidence-based summary\n..."
 }
 ```
 
@@ -240,8 +274,10 @@ Re-triggers LLM summary generation using cached metrics in the database without 
   - Returns `text/markdown; charset=utf-8` with `Content-Disposition: attachment; filename="{repo_name}_report.md"`.
 - `GET /api/analyses/{id}/report.pdf`
   - Returns `application/pdf` with `Content-Disposition: attachment; filename="{repo_name}_report.pdf"`.
+- `GET /api/analyses/{id}/report.html` and `/report.docx`
+  - Return the self-contained HTML and editable DOCX renderings of the same structured report sections.
 - `GET /api/analyses/{id}/export.json`
-  - Returns `application/json` with `Content-Disposition: attachment; filename="{repo_name}_analysis.json"`.
+  - Returns `application/json` with `report_json` containing the validated structured report; it does not include a raw model-response string.
 
 ---
 

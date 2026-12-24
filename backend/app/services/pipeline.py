@@ -437,8 +437,8 @@ def run_analysis(job_id: str, github_url: str, top_n: int = 10) -> None:
                 evidence,
                 "AI synthesis was skipped because OPENROUTER_API_KEY is not configured.",
             )
-            report_text = render_report_markdown(structured_report)
-            report_json = structured_report.model_dump()
+            report_text = render_report_markdown(structured_report, diagnostics)
+            report_json = structured_report.model_dump(mode="json", by_alias=True)
             report_status = "skipped"
             report_stage = StageResult(
                 stage="report",
@@ -459,8 +459,8 @@ def run_analysis(job_id: str, github_url: str, top_n: int = 10) -> None:
                 settings.OPENROUTER_BASE_URL,
             )
             diagnostics.extend(report_diagnostics)
-            report_json = structured_report.model_dump()
-            report_text = render_report_markdown(structured_report)
+            report_json = structured_report.model_dump(mode="json", by_alias=True)
+            report_text = render_report_markdown(structured_report, diagnostics)
             failed_ai = any("generation failed" in item.get("message", "").lower() for item in report_diagnostics)
             report_status = "failed" if failed_ai else "completed"
             report_stage = StageResult(
@@ -575,12 +575,13 @@ def regenerate_llm_report(analysis_id: str) -> dict[str, Any]:
             report = build_fallback_report(evidence, "AI synthesis was skipped because OPENROUTER_API_KEY is not configured.")
             diagnostics = []
             report_status = "skipped"
-        report_text = render_report_markdown(report)
-        result_data["report_json"] = report.model_dump()
+        report_json = report.model_dump(mode="json", by_alias=True)
+        result_data["report_json"] = report_json
         result_data["diagnostics"] = [*result_data.get("diagnostics", []), *diagnostics]
+        report_text = render_report_markdown(report, result_data["diagnostics"])
         result_data["stages"] = [
             *[stage for stage in result_data.get("stages", []) if stage.get("stage") != "report"],
-            StageResult("report", report_status, {"report_json": report.model_dump()}).as_dict(),
+            StageResult("report", report_status, {"report_json": report_json}).as_dict(),
         ]
         job.report_text = report_text
         job.report_status = report_status
@@ -590,7 +591,7 @@ def regenerate_llm_report(analysis_id: str) -> dict[str, Any]:
             "id": job.id,
             "report_status": report_status,
             "report_text": report_text,
-            "report_json": report.model_dump(),
+            "report_json": report_json,
             "diagnostics": diagnostics,
         }
     finally:

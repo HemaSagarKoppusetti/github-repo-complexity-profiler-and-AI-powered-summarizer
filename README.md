@@ -20,7 +20,7 @@ A production-quality full-stack web application that autonomously clones, profil
   4. **AST Dependency Graph:** Abstract Syntax Tree module resolution, circular dependency detection (Johnson's algorithm), and hub module identification.
   5. **Single-Pass Git Churn:** High-performance single-pass streaming parser calculating commit frequency, author counts, and repository age.
   6. **Hotspot Risk Engine:** Multi-factor risk scoring identifying files with high churn and low maintainability.
-  7. **AI Executive Summary:** Automated architectural critique, top risk highlights, and refactoring recommendations powered by OpenRouter LLMs.
+  7. **Structured AI Assessment:** A validated architectural and risk report rendered as dashboard sections, with evidence, limitations, and a 30/60/90-day roadmap. Invalid model output is repaired or replaced with an evidence-only fallback; raw model text is never shown.
 - **Modern Interactive Dashboard:**
   - **Live Progress Stepper:** Real-time Server-Sent Events (SSE) streaming stage percentage and diagnostic messages.
   - **KPI Cards:** Total files, LOC, commits, maintainability score, and circular dependency counts.

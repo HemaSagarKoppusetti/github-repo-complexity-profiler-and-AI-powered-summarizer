@@ -1,6 +1,7 @@
 from app.core.summariser import (
     AIReport,
     _fit_evidence_budget,
+    _parse_ai_report,
     build_evidence_pack,
     generate_structured_report,
     repair_json_response,
@@ -36,20 +37,11 @@ def test_citation_validation_removes_unverified_file_and_function():
         "headline": "Review src/module.py and other.py after run() and invented().",
         "health": {"rating": "Watch", "rationale": "Evidence shows 3 commits."},
         "purpose": "Inspect the supplied module.",
-        "risks": [{
-            "file": "other.py",
+        "concerns": [{
             "severity": "High",
-            "why": "Unknown file",
-            "blast_radius": "Unknown",
-            "failure_mode": "Unknown",
-        }],
-        "recommendations": [{
-            "priority": "P1",
-            "action": "Inspect run().",
-            "target": "src/module.py",
-            "expected_benefit": "Grounded in 12 complexity.",
-            "effort": "S",
-            "confidence": "Medium",
+            "title": "Review other.py and invented().",
+            "description": "Evidence does not include other.py.",
+            "evidence": ["other.py", "invented()"],
         }],
     })
 
@@ -59,8 +51,6 @@ def test_citation_validation_removes_unverified_file_and_function():
     assert "invented()" not in encoded
     assert "[unverified file omitted]" in encoded
     assert len(diagnostics) >= 2
-    assert cleaned.recommendations[0].effort == "S"
-    assert cleaned.recommendations[0].confidence == "Medium"
 
 
 def test_evidence_pack_contains_hotspots_cycles_ownership_and_quality():
@@ -99,3 +89,96 @@ def test_mock_structured_report_validates_and_renders():
     assert report.headline
     assert isinstance(report, AIReport)
     assert diagnostics == []
+
+
+def test_structured_report_accepts_fenced_json_and_defaults_optional_fields():
+    report = _parse_ai_report(
+        'Here is the assessment:\n```json\n'
+        '{"headline":"Measured report","purpose":{"summary":"A measured purpose","primary_functionality":null},'
+        '"health":{"rating":"Watch","score":null,"rationale":null},'
+        '"architecture":{"summary":null,"components":null,"dependencies":null,"design_observations":null},'
+        '"strengths":[],"concerns":[],"key_insights":[],"roadmap":{"30_days":null},'
+        '"limitations":[]}\n```'
+    )
+
+    assert report.headline == "Measured report"
+    assert report.health.score is None
+    assert report.architecture.components == []
+    assert report.purpose.primary_functionality == []
+    assert report.roadmap.days_30 == []
+    assert report.concerns == []
+
+
+def test_markdown_report_is_converted_to_structured_sections():
+    report = _parse_ai_report(
+        "# Repository assessment\n"
+        "## Project purpose\nThe repository automates package analysis.\n"
+        "## Architecture\nA scanner feeds the analysis pipeline.\n"
+        "## Strengths\n- Metrics are separated by stage.\n"
+        "## Risks\n- A missing runtime signal limits confidence.\n"
+        "## Next 30 days\n- Validate the analysis against a representative repo.\n"
+    )
+
+    assert report.headline == "Repository assessment"
+    assert report.purpose.summary == "The repository automates package analysis."
+    assert report.strengths[0].description == "Metrics are separated by stage."
+    assert report.concerns[0].description == "A missing runtime signal limits confidence."
+    assert report.roadmap.days_30
+    assert any("Markdown" in limitation for limitation in report.limitations)
+
+
+def test_invalid_json_uses_one_bounded_schema_repair_attempt():
+    class RepairingClient:
+        def __init__(self):
+            self.responses = [
+                '{"headline":',
+                '{"headline":"Repaired report","health":{"rating":"Healthy","rationale":"Evidence reviewed"}}',
+            ]
+            self.calls = 0
+
+        def generate(self, prompt, **kwargs):
+            self.calls += 1
+            return self.responses.pop(0)
+
+    client = RepairingClient()
+    report, diagnostics = generate_structured_report(_evidence(), client)
+
+    assert report.headline == "Repaired report"
+    assert client.calls == 2
+    assert any("schema-repair retry" in item["message"] for item in diagnostics)
+
+
+def test_invalid_json_after_repair_returns_evidence_only_report():
+    class InvalidClient:
+        def generate(self, prompt, **kwargs):
+            return '{"health":{"score":101}}'
+
+    report, diagnostics = generate_structured_report(_evidence(), InvalidClient())
+
+    assert isinstance(report, AIReport)
+    assert report.concerns[0].evidence[0].startswith("src/module.py")
+    assert any("generation failed" in item["message"] for item in diagnostics)
+
+
+def test_llm_api_failure_returns_evidence_only_report():
+    report, diagnostics = generate_structured_report(
+        _evidence(),
+        MockLLMClient(should_fail=True, error_message="service unavailable"),
+    )
+
+    assert isinstance(report, AIReport)
+    assert report.concerns
+    assert any("generation failed" in item["message"] for item in diagnostics)
+
+
+def test_unverified_health_score_and_dependency_are_removed():
+    report = AIReport.model_validate({
+        "health": {"rating": "Healthy", "score": 88, "rationale": "Looks healthy."},
+        "architecture": {"dependencies": ["invented-package"]},
+    })
+
+    cleaned, diagnostics = validate_citations(report, _evidence())
+
+    assert cleaned.health.score is None
+    assert cleaned.architecture.dependencies == []
+    assert len(diagnostics) == 2

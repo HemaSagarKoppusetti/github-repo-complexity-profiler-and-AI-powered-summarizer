@@ -4,6 +4,7 @@ import {
   AnalysisSummary,
   HealthInfo,
   PaginatedResponse,
+  StructuredReport,
 } from '../types/analysis';
 
 const BASE_URL = '/api';
@@ -82,7 +83,13 @@ export const api = {
     return request(`/analyses/${id}`, { method: 'DELETE' });
   },
 
-  async rerunReport(id: string): Promise<{ id: string; report_status: string; report_text: string }> {
+  async rerunReport(id: string): Promise<{
+    id: string;
+    report_status: string;
+    report_text: string;
+    report_json: StructuredReport;
+    diagnostics: Array<{ stage: string; file: string; severity: string; message: string }>;
+  }> {
     return request(`/analyses/${id}/rerun-report`, { method: 'POST' });
   },
 

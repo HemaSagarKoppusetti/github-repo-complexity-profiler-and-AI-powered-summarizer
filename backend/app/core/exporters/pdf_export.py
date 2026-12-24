@@ -250,7 +250,9 @@ def render_pdf(model: ReportModel, output_path: Path) -> Path:
     _add_heading(story, "Executive summary", styles, unicode_font)
     story.append(
         Paragraph(
-            f"<b>Health: {_text(model.health_rating, unicode_font)}</b> — {_text(model.health_rationale, unicode_font)}",
+            f"<b>Health: {_text(model.health_rating, unicode_font)}</b>"
+            + (f" · Score: {model.report.health.score}/100" if model.report.health.score is not None else "")
+            + f" — {_text(model.health_rationale, unicode_font)}",
             styles["BodyTextCustom"],
         )
     )
@@ -265,18 +267,33 @@ def render_pdf(model: ReportModel, output_path: Path) -> Path:
     )
     story.append(PageBreak())
 
+    _add_heading(story, "Project purpose", styles, unicode_font)
+    story.append(Paragraph(_text(sections["purpose"]["summary"], unicode_font), styles["BodyTextCustom"]))
+    story.append(
+        Paragraph(
+            f"Problem solved: {_text(sections['purpose']['problem_solved'] or 'Not established by available evidence.', unicode_font)}",
+            styles["BodyTextCustom"],
+        )
+    )
+    _add_bullets(story, sections["purpose"]["primary_functionality"], styles, unicode_font)
+    _add_heading(story, "Strengths", styles, unicode_font)
+    for strength in sections["strengths"]:
+        story.append(Paragraph(f"<b>{_text(strength['title'], unicode_font)}</b>", styles["Heading2Custom"]))
+        story.append(Paragraph(_text(strength["description"], unicode_font), styles["BodyTextCustom"]))
+        _add_bullets(story, strength["evidence"], styles, unicode_font)
+    if not sections["strengths"]:
+        story.append(Paragraph("No strengths were established from available evidence.", styles["BodyTextCustom"]))
+    story.append(PageBreak())
+
     _add_heading(story, "Key insights", styles, unicode_font)
     for insight in sections["key_insights"]:
         story.append(Paragraph(f"<b>{_text(insight['title'], unicode_font)}</b>", styles["Heading2Custom"]))
         _add_bullets(story, insight.get("evidence", []), styles, unicode_font)
-        story.append(Paragraph(_text(insight.get("so_what", ""), unicode_font), styles["BodyTextCustom"]))
-        story.append(
-            Paragraph(
-                f"Hypothesis: {_text(insight.get('likely_cause', ''), unicode_font)} "
-                f"Confidence: {_text(insight.get('confidence', 'Low'), unicode_font)}",
-                styles["BodyTextCustom"],
-            )
-        )
+        story.append(Paragraph(
+            f"{_text(insight.get('description', ''), unicode_font)} "
+            f"Impact: {_text(insight.get('impact', 'Medium'), unicode_font)}.",
+            styles["BodyTextCustom"],
+        ))
     if not sections["key_insights"]:
         story.append(Paragraph("No structured key insights were returned.", styles["BodyTextCustom"]))
     story.append(PageBreak())
@@ -327,36 +344,18 @@ def render_pdf(model: ReportModel, output_path: Path) -> Path:
     story.append(PageBreak())
 
     _add_heading(story, "Risks", styles, unicode_font)
-    risk_rows = [["File", "Severity", "Why", "Blast radius", "Failure mode"]]
+    risk_rows = [["Severity", "Concern", "Description", "Evidence", "Recommended action"]]
     for item in sections["risks"]:
-        risk_rows.append([item["file"], item["severity"], item["why"], item["blast_radius"], item["failure_mode"]])
+        risk_rows.append([
+            item["severity"],
+            item["title"],
+            item["description"],
+            "; ".join(item["evidence"]),
+            item["recommendation"] or "Review against the measured evidence.",
+        ])
     if len(risk_rows) == 1:
-        risk_rows.append(["No file-specific risks were returned.", "", "", "", ""])
-    story.append(_table(risk_rows, [26 * mm, 17 * mm, 48 * mm, 35 * mm, 34 * mm], styles["Small"], unicode_font))
-    story.append(PageBreak())
-
-    _add_heading(story, "Recommendations", styles, unicode_font)
-    recommendation_rows = [["Priority", "Action", "Target", "Expected benefit", "Effort", "Confidence"]]
-    for item in sections["recommendations"]:
-        recommendation_rows.append(
-            [
-                item["priority"],
-                item["action"],
-                item["target"],
-                item["expected_benefit"],
-                item["effort"],
-                item["confidence"],
-            ]
-        )
-    if len(recommendation_rows) == 1:
-        recommendation_rows.append(["", "No recommendations were returned.", "", "", "", ""])
-    story.append(
-        _table(
-            recommendation_rows, [15 * mm, 48 * mm, 27 * mm, 48 * mm, 12 * mm, 15 * mm], styles["Small"], unicode_font
-        )
-    )
-    _add_heading(story, "Quick wins", styles, unicode_font)
-    _add_bullets(story, model.report.quick_wins, styles, unicode_font)
+        risk_rows.append(["", "No concerns were established.", "", "", ""])
+    story.append(_table(risk_rows, [17 * mm, 30 * mm, 45 * mm, 35 * mm, 33 * mm], styles["Small"], unicode_font))
     story.append(PageBreak())
 
     _add_heading(story, "30/60/90-day roadmap", styles, unicode_font)
@@ -373,8 +372,17 @@ def render_pdf(model: ReportModel, output_path: Path) -> Path:
     architecture = sections["architecture_and_dependencies"]
     _add_heading(story, "Architecture and dependency analysis", styles, unicode_font)
     story.append(Paragraph(_text(architecture["architecture"]["summary"], unicode_font), styles["BodyTextCustom"]))
-    _add_bullets(story, architecture["architecture"].get("strengths", []), styles, unicode_font)
-    _add_bullets(story, architecture["architecture"].get("concerns", []), styles, unicode_font)
+    component_rows = [["Component", "Responsibility", "Complexity", "Files"]]
+    component_rows.extend([
+        [item["name"], item["responsibility"], item["complexity"], ", ".join(item["files"])]
+        for item in architecture["architecture"]["components"]
+    ])
+    if len(component_rows) == 1:
+        component_rows.append(["No components verified.", "", "", ""])
+    story.append(_table(component_rows, [30 * mm, 62 * mm, 20 * mm, 48 * mm], styles["Small"], unicode_font))
+    _add_heading(story, "Dependencies and design observations", styles, unicode_font)
+    _add_bullets(story, architecture["architecture"]["dependencies"], styles, unicode_font)
+    _add_bullets(story, architecture["architecture"]["design_observations"], styles, unicode_font)
     story.append(
         Paragraph(_text(f"Graph metrics: {architecture['graph_stats']}", unicode_font), styles["BodyTextCustom"])
     )
@@ -420,12 +428,7 @@ def render_pdf(model: ReportModel, output_path: Path) -> Path:
     story.append(_table(churn_rows, [85 * mm, 25 * mm, 25 * mm, 25 * mm], styles["Small"], unicode_font))
     story.append(PageBreak())
 
-    _add_heading(story, "Testing focus", styles, unicode_font)
-    focus_rows = [["File or module", "Reason"]]
-    focus_rows.extend([[item["file_or_module"], item["reason"]] for item in sections["testing_focus"]])
-    if len(focus_rows) == 1:
-        focus_rows.append(["No testing focus returned.", ""])
-    story.append(_table(focus_rows, [55 * mm, 110 * mm], styles["BodyTextCustom"], unicode_font))
+    _add_heading(story, "Complexity and language profile", styles, unicode_font)
     for chart in model.charts:
         if chart.name in {"cc_ranks", "maintainability", "language_roles"}:
             story.append(_chart_flowables(chart, 165 * mm, styles, unicode_font))

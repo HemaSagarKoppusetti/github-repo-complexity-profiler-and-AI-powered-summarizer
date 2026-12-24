@@ -182,7 +182,7 @@ class OpenRouterLLMClient(BaseLLMClient):
 
 
 class MockLLMClient(BaseLLMClient):
-    """Deterministic mock which retains the legacy report behavior."""
+    """Deterministic mock that returns the current structured report schema."""
 
     def __init__(self, should_fail: bool = False, error_message: str = "Mock LLM failure") -> None:
         self.should_fail = should_fail
@@ -200,19 +200,26 @@ class MockLLMClient(BaseLLMClient):
         if json_mode:
             return json.dumps({
                 "headline": "Static evidence identifies review priorities.",
-                "health": {"rating": "Watch", "rationale": "Only static repository metrics were provided."},
-                "purpose": "The repository contains source code evaluated by static analysis.",
+                "health": {
+                    "rating": "Watch",
+                    "score": None,
+                    "rationale": "Only static repository metrics were provided.",
+                },
+                "purpose": {
+                    "summary": "The repository contains source code evaluated by static analysis.",
+                    "problem_solved": "Not established by static evidence.",
+                    "primary_functionality": [],
+                },
                 "architecture": {
                     "summary": "Architecture findings are limited to the supplied dependency graph.",
-                    "strengths": [],
-                    "concerns": [],
+                    "components": [],
+                    "dependencies": [],
+                    "design_observations": [],
                 },
+                "strengths": [],
+                "concerns": [],
                 "key_insights": [],
-                "risks": [],
-                "recommendations": [],
-                "quick_wins": [],
-                "roadmap": {"days_30": [], "days_60": [], "days_90": []},
-                "testing_focus": [],
+                "roadmap": {"30_days": [], "60_days": [], "90_days": []},
                 "limitations": ["Static analysis does not measure runtime behavior or test coverage."],
             })
         return (

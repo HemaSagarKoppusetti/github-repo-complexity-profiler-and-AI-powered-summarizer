@@ -55,6 +55,29 @@ def test_get_analysis_not_found():
     assert data["error"]["code"] == "NOT_FOUND"
 
 
+def test_rerun_report_returns_structured_json(monkeypatch):
+    payload = {
+        "id": "analysis-structured",
+        "report_status": "completed",
+        "report_text": "# Structured Markdown",
+        "report_json": {
+            "headline": "Measured report",
+            "health": {"rating": "Watch", "score": None, "rationale": "Evidence is limited."},
+            "purpose": {"summary": "Repository analysis."},
+            "architecture": {"summary": "Static dependency data."},
+            "roadmap": {"30_days": [], "60_days": [], "90_days": []},
+        },
+        "diagnostics": [],
+    }
+    monkeypatch.setattr("app.api.analyses.regenerate_llm_report", lambda _analysis_id: payload)
+
+    response = client.post("/api/analyses/analysis-structured/rerun-report")
+
+    assert response.status_code == 200
+    assert response.json()["report_json"]["headline"] == "Measured report"
+    assert response.json()["report_json"]["roadmap"]["30_days"] == []
+
+
 def test_get_analysis_detail_and_exports():
     # Seed a completed record into DB
     db = SessionLocal()
@@ -109,6 +132,7 @@ def test_get_analysis_detail_and_exports():
     assert detail_data["id"] == "test-job-uuid"
     assert detail_data["repo_name"] == "markupsafe"
     assert detail_data["result"] is not None
+    assert detail_data["result"]["report_json"]["purpose"]["summary"]
 
     # GET export.json
     res_export = client.get("/api/analyses/test-job-uuid/export.json")
@@ -117,12 +141,15 @@ def test_get_analysis_detail_and_exports():
     exported = res_export.json()
     assert exported["id"] == "test-job-uuid"
     assert "data" in exported
+    assert "report_text" not in exported
+    assert exported["report_json"]["health"]["rating"] in {"Healthy", "Watch", "Critical"}
 
     # GET report.md
     res_md = client.get("/api/analyses/test-job-uuid/report.md")
     assert res_md.status_code == 200
     assert "text/markdown" in res_md.headers["content-type"]
-    assert "Test Report Content" in res_md.text
+    assert "## Executive summary" in res_md.text
+    assert "Test Report Content" not in res_md.text
 
     # GET report.pdf
     res_pdf = client.get("/api/analyses/test-job-uuid/report.pdf")

@@ -8,7 +8,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from app.core.summariser import AIReport
+from app.core.summariser import AIReport, Purpose
 
 
 @dataclass
@@ -73,7 +73,7 @@ def build_report_model(
         )
         report = AIReport(
             headline=f"{analysis.get('repo_name', data.get('repo_name', 'Repository'))} analysis",
-            purpose="Static repository metrics are available; the AI report is not.",
+            purpose=Purpose(summary="Static repository metrics are available; the AI report is not."),
             limitations=["A complete structured AI report was not available at export time."],
         )
     churn_stats = churn.get("stats", {})
@@ -129,7 +129,7 @@ def build_report_model(
 
 def section_content(model: ReportModel) -> dict[str, Any]:
     """Return identical structured section content for every renderer."""
-    report = model.report.model_dump()
+    report = model.report.model_dump(mode="json", by_alias=True)
     hotspot_rows = model.hotspots.get("hotspots", [])
     churn_stats = model.churn.get("stats", {})
     graph_stats = model.graph.get("stats", {})
@@ -138,16 +138,18 @@ def section_content(model: ReportModel) -> dict[str, Any]:
         "executive_summary": {
             "headline": report["headline"],
             "health_rating": report["health"]["rating"],
+            "health_score": report["health"]["score"],
             "health_rationale": report["health"]["rationale"],
             "kpis": model.kpis,
         },
+        "purpose": report["purpose"],
+        "strengths": report["strengths"],
         "key_insights": report["key_insights"],
         "hotspots": {
             "quadrant_counts": model.hotspots.get("summary", {}).get("quadrant_counts", {}),
             "rows": hotspot_rows[:15],
         },
-        "risks": report["risks"],
-        "recommendations": report["recommendations"],
+        "risks": report["concerns"],
         "roadmap": report["roadmap"],
         "architecture_and_dependencies": {
             "architecture": report["architecture"],
@@ -160,7 +162,7 @@ def section_content(model: ReportModel) -> dict[str, Any]:
             "top_files": model.churn.get("most_churned", [])[:10],
             "temporal_coupling": model.churn.get("temporal_coupling", [])[:10],
         },
-        "testing_focus": report["testing_focus"],
+        "complexity_and_languages": {},
         "data_quality_and_limitations": {
             "diagnostics": model.diagnostics,
             "limitations": report["limitations"],

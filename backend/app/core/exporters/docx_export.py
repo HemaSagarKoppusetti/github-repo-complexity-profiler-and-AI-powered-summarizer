@@ -142,18 +142,36 @@ def render_docx(model: ReportModel, output_path: Path) -> Path:
 
     sections = section_content(model)
     document.add_heading("Executive summary", level=1)
-    document.add_paragraph(f"Health: {model.health_rating}. {model.health_rationale}")
+    health_score = (
+        f" Score: {model.report.health.score}/100."
+        if model.report.health.score is not None else ""
+    )
+    document.add_paragraph(f"Health: {model.health_rating}.{health_score} {model.health_rationale}")
     document.add_paragraph(sections["executive_summary"]["headline"])
     _add_table(document, ["KPI", "Value"], [[name, value] for name, value in model.kpis.items()])
+    document.add_page_break()
+
+    document.add_heading("Project purpose", level=1)
+    document.add_paragraph(sections["purpose"]["summary"])
+    document.add_paragraph(
+        f"Problem solved: {sections['purpose']['problem_solved'] or 'Not established by available evidence.'}"
+    )
+    _add_bullets(document, sections["purpose"]["primary_functionality"])
+    document.add_heading("Strengths", level=1)
+    for strength in sections["strengths"]:
+        document.add_heading(strength["title"], level=2)
+        document.add_paragraph(strength["description"])
+        _add_bullets(document, strength["evidence"])
+    if not sections["strengths"]:
+        document.add_paragraph("No strengths were established from available evidence.")
     document.add_page_break()
 
     document.add_heading("Key insights", level=1)
     for insight in sections["key_insights"]:
         document.add_heading(insight["title"], level=2)
         _add_bullets(document, insight.get("evidence", []))
-        document.add_paragraph(insight.get("so_what", ""))
         document.add_paragraph(
-            f"Hypothesis: {insight.get('likely_cause', '')} Confidence: {insight.get('confidence', 'Low')}"
+            f"{insight.get('description', '')} Impact: {insight.get('impact', 'Medium')}."
         )
     if not sections["key_insights"]:
         document.add_paragraph("No structured key insights were returned.")
@@ -194,45 +212,30 @@ def render_docx(model: ReportModel, output_path: Path) -> Path:
 
     document.add_heading("Risks", level=1)
     risk_rows = [
-        [item["file"], item["severity"], item["why"], item["blast_radius"], item["failure_mode"]]
+        [
+            item["severity"],
+            item["title"],
+            item["description"],
+            "; ".join(item["evidence"]),
+            item["recommendation"] or "Review against the measured evidence.",
+        ]
         for item in sections["risks"]
     ]
     _add_table(
         document,
-        ["File", "Severity", "Why", "Blast radius", "Failure mode"],
-        risk_rows or [["", "", "No file-specific risks were returned.", "", ""]],
+        ["Severity", "Concern", "Description", "Evidence", "Recommended action"],
+        risk_rows or [["", "No concerns established.", "", "", ""]],
     )
     document.add_page_break()
 
-    document.add_heading("Recommendations", level=1)
-    recommendation_rows = [
-        [
-            item["priority"],
-            item["action"],
-            item["target"],
-            item["expected_benefit"],
-            item["effort"],
-            item["confidence"],
-        ]
-        for item in sections["recommendations"]
-    ]
-    _add_table(
-        document,
-        ["Priority", "Action", "Target", "Expected benefit", "Effort", "Confidence"],
-        recommendation_rows or [["", "No recommendations were returned.", "", "", "", ""]],
-    )
-    document.add_heading("Quick wins", level=2)
-    _add_bullets(document, model.report.quick_wins)
-    document.add_page_break()
-
-    document.add_heading("30/60/90-day roadmap", level=1)
+    document.add_heading("Improvement roadmap", level=1)
     _add_table(
         document,
         ["Window", "Actions"],
         [
-            ["30 days", "; ".join(model.report.roadmap.days_30) or "No evidence-specific item supplied."],
-            ["60 days", "; ".join(model.report.roadmap.days_60) or "No evidence-specific item supplied."],
-            ["90 days", "; ".join(model.report.roadmap.days_90) or "No evidence-specific item supplied."],
+            ["Next 30 days", "; ".join(model.report.roadmap.days_30) or "No evidence-specific action established."],
+            ["Next 60 days", "; ".join(model.report.roadmap.days_60) or "No evidence-specific action established."],
+            ["Next 90 days", "; ".join(model.report.roadmap.days_90) or "No evidence-specific action established."],
         ],
     )
     document.add_page_break()
@@ -240,8 +243,17 @@ def render_docx(model: ReportModel, output_path: Path) -> Path:
     architecture = sections["architecture_and_dependencies"]
     document.add_heading("Architecture and dependency analysis", level=1)
     document.add_paragraph(architecture["architecture"]["summary"])
-    _add_bullets(document, architecture["architecture"].get("strengths", []))
-    _add_bullets(document, architecture["architecture"].get("concerns", []))
+    _add_table(
+        document,
+        ["Component", "Responsibility", "Complexity", "Files"],
+        [
+            [item["name"], item["responsibility"], item["complexity"], ", ".join(item["files"])]
+            for item in architecture["architecture"]["components"]
+        ] or [["No components verified.", "", "", ""]],
+    )
+    document.add_heading("Dependencies and design observations", level=2)
+    _add_bullets(document, architecture["architecture"]["dependencies"])
+    _add_bullets(document, architecture["architecture"]["design_observations"])
     document.add_paragraph(f"Graph metrics: {architecture['graph_stats']}")
     for chart in model.charts:
         if chart.name == "dependency_graph":
@@ -282,13 +294,7 @@ def render_docx(model: ReportModel, output_path: Path) -> Path:
     )
     document.add_page_break()
 
-    document.add_heading("Testing focus", level=1)
-    _add_table(
-        document,
-        ["File or module", "Reason"],
-        [[item["file_or_module"], item["reason"]] for item in sections["testing_focus"]]
-        or [["No testing focus returned.", ""]],
-    )
+    document.add_heading("Complexity and language profile", level=1)
     for chart in model.charts:
         if chart.name in {"cc_ranks", "maintainability", "language_roles"}:
             _add_chart(document, chart)

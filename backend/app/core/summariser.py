@@ -9,7 +9,7 @@ from collections import defaultdict
 from typing import Any, Literal
 
 import requests
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.core.prompts import SYSTEM_PROMPT
 
@@ -17,68 +17,247 @@ logger = logging.getLogger(__name__)
 
 
 class Health(BaseModel):
-    rating: Literal["Healthy", "Watch", "At risk", "Critical"] = "Watch"
+    model_config = ConfigDict(extra="forbid")
+
+    rating: Literal["Healthy", "Watch", "Critical"] = "Watch"
+    score: int | None = Field(default=None, ge=0, le=100)
     rationale: str = "Insufficient evidence to rate repository health."
 
 
+class Purpose(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    summary: str = "Repository purpose was not inferable from available evidence."
+    problem_solved: str = ""
+    primary_functionality: list[str] = Field(default_factory=list)
+
+
+class ArchitectureComponent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    responsibility: str
+    files: list[str] = Field(default_factory=list)
+    complexity: Literal["Low", "Medium", "High"] = "Low"
+
+
 class Architecture(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     summary: str = "Architecture could not be determined from available evidence."
-    strengths: list[str] = Field(default_factory=list)
-    concerns: list[str] = Field(default_factory=list)
+    components: list[ArchitectureComponent] = Field(default_factory=list)
+    dependencies: list[str] = Field(default_factory=list)
+    design_observations: list[str] = Field(default_factory=list)
+
+
+class Strength(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str
+    description: str
+    evidence: list[str] = Field(default_factory=list)
+
+
+class Concern(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    severity: Literal["Low", "Medium", "High", "Critical"] = "Medium"
+    title: str
+    description: str
+    evidence: list[str] = Field(default_factory=list)
+    recommendation: str = ""
 
 
 class KeyInsight(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     title: str
+    description: str
+    impact: Literal["Low", "Medium", "High"] = "Medium"
     evidence: list[str] = Field(default_factory=list)
-    so_what: str
-    likely_cause: str
-    confidence: Literal["High", "Medium", "Low"] = "Low"
-
-
-class Risk(BaseModel):
-    file: str
-    severity: str
-    why: str
-    blast_radius: str
-    failure_mode: str
-
-
-class Recommendation(BaseModel):
-    priority: str
-    action: str
-    target: str
-    expected_benefit: str
-    effort: Literal["S", "M", "L"]
-    confidence: Literal["High", "Medium", "Low"]
 
 
 class Roadmap(BaseModel):
-    days_30: list[str] = Field(default_factory=list)
-    days_60: list[str] = Field(default_factory=list)
-    days_90: list[str] = Field(default_factory=list)
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
-
-class TestingFocus(BaseModel):
-    file_or_module: str
-    reason: str
+    days_30: list[str] = Field(default_factory=list, alias="30_days")
+    days_60: list[str] = Field(default_factory=list, alias="60_days")
+    days_90: list[str] = Field(default_factory=list, alias="90_days")
 
 
 class AIReport(BaseModel):
-    """Validated machine-readable report contract."""
+    """Validated structured report contract returned by the analysis API."""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     headline: str = "Repository analysis completed with limited evidence."
     health: Health = Field(default_factory=Health)
-    purpose: str = "Repository purpose was not inferable from available static evidence."
+    purpose: Purpose = Field(default_factory=Purpose)
     architecture: Architecture = Field(default_factory=Architecture)
+    strengths: list[Strength] = Field(default_factory=list)
+    concerns: list[Concern] = Field(default_factory=list)
     key_insights: list[KeyInsight] = Field(default_factory=list)
-    risks: list[Risk] = Field(default_factory=list)
-    recommendations: list[Recommendation] = Field(default_factory=list)
-    quick_wins: list[str] = Field(default_factory=list)
     roadmap: Roadmap = Field(default_factory=Roadmap)
-    testing_focus: list[TestingFocus] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_legacy_report(cls, value: Any) -> Any:
+        """Normalize saved V2 reports into the current public report schema."""
+        if not isinstance(value, dict):
+            return value
+        payload = dict(value)
+        for field_name in ("strengths", "concerns", "key_insights", "limitations"):
+            if payload.get(field_name) is None:
+                payload[field_name] = []
+        if payload.get("headline") is None:
+            payload.pop("headline", None)
+        purpose = payload.get("purpose")
+        if isinstance(purpose, str):
+            payload["purpose"] = {"summary": purpose}
+        elif purpose is None:
+            payload["purpose"] = {}
+        if isinstance(payload.get("purpose"), dict):
+            purpose_data = dict(payload["purpose"])
+            if purpose_data.get("primary_functionality") is None:
+                purpose_data["primary_functionality"] = []
+            if purpose_data.get("summary") is None:
+                purpose_data.pop("summary", None)
+            if purpose_data.get("problem_solved") is None:
+                purpose_data["problem_solved"] = ""
+            payload["purpose"] = purpose_data
+
+        health = payload.get("health")
+        if isinstance(health, dict):
+            health_data = dict(health)
+            if health_data.get("rating") in {None, "At risk"}:
+                health_data["rating"] = "Watch"
+            if health_data.get("rationale") is None:
+                health_data.pop("rationale", None)
+            payload["health"] = health_data
+        elif health is None:
+            payload["health"] = {}
+
+        architecture = payload.get("architecture")
+        if isinstance(architecture, dict):
+            architecture = dict(architecture)
+            for field_name in ("components", "dependencies", "design_observations"):
+                if architecture.get(field_name) is None:
+                    architecture[field_name] = []
+            if architecture.get("summary") is None:
+                architecture.pop("summary", None)
+            architecture["components"] = [
+                {
+                    **component,
+                    "files": component.get("files") or [],
+                }
+                if isinstance(component, dict) else component
+                for component in architecture["components"]
+            ]
+            old_strengths = architecture.pop("strengths", [])
+            old_concerns = architecture.pop("concerns", [])
+            payload["architecture"] = architecture
+            if not payload.get("strengths") and old_strengths:
+                payload["strengths"] = [
+                    {"title": "Architecture strength", "description": str(item)}
+                    for item in old_strengths
+                ]
+            if not payload.get("concerns") and old_concerns:
+                payload["concerns"] = [
+                    {
+                        "severity": "Medium",
+                        "title": "Architecture observation",
+                        "description": str(item),
+                    }
+                    for item in old_concerns
+                ]
+        elif architecture is None:
+            payload["architecture"] = {}
+
+        legacy_risks = [
+            {
+                "severity": _plain_severity(item.get("severity")),
+                "title": item.get("why") or "Previously identified risk",
+                "description": item.get("why", ""),
+                "evidence": [
+                    part for part in (
+                        item.get("file"),
+                        item.get("why"),
+                        item.get("blast_radius"),
+                        item.get("failure_mode"),
+                    ) if part
+                ],
+                "recommendation": "",
+            }
+            for item in (payload.get("risks") or [])
+            if isinstance(item, dict)
+        ]
+        payload["concerns"] = [
+            *[
+                {"title": item[:100], "description": item}
+                if isinstance(item, str) else item
+                for item in payload.get("concerns", [])
+            ],
+            *legacy_risks,
+        ]
+        payload["strengths"] = [
+            {"title": item[:100], "description": item}
+            if isinstance(item, str)
+            else {**item, "evidence": item.get("evidence") or []}
+            if isinstance(item, dict)
+            else item
+            for item in payload.get("strengths", [])
+        ]
+        payload["concerns"] = [
+            {**item, "evidence": item.get("evidence") or []}
+            if isinstance(item, dict) else item
+            for item in payload["concerns"]
+        ]
+
+        if payload.get("key_insights"):
+            payload["key_insights"] = [
+                {
+                    "title": item.get("title", "Technical insight"),
+                    "description": item.get("description")
+                    or " ".join(
+                        part for part in (
+                            item.get("so_what", ""),
+                            f"Hypothesis: {item['likely_cause']}" if item.get("likely_cause") else "",
+                        ) if part
+                    )
+                    or item.get("title", ""),
+                    "impact": item.get("impact")
+                    or _impact_from_confidence(item.get("confidence")),
+                    "evidence": item.get("evidence") or [],
+                }
+                for item in payload["key_insights"]
+                if isinstance(item, dict)
+            ]
+
+        roadmap = payload.get("roadmap")
+        if isinstance(roadmap, dict):
+            payload["roadmap"] = {
+                "30_days": roadmap.get("30_days", roadmap.get("days_30", [])) or [],
+                "60_days": roadmap.get("60_days", roadmap.get("days_60", [])) or [],
+                "90_days": roadmap.get("90_days", roadmap.get("days_90", [])) or [],
+            }
+        elif payload.get("recommendations") or payload.get("quick_wins"):
+            payload["roadmap"] = {
+                "30_days": [
+                    item.get("action", "")
+                    for item in payload.get("recommendations", [])
+                    if isinstance(item, dict) and item.get("action")
+                ] or payload.get("quick_wins", []),
+                "60_days": [],
+                "90_days": [],
+            }
+        elif roadmap is None:
+            payload["roadmap"] = {}
+        payload.pop("risks", None)
+        payload.pop("recommendations", None)
+        payload.pop("quick_wins", None)
+        payload.pop("testing_focus", None)
+        return payload
 
 
 PATH_PATTERN = re.compile(
@@ -87,7 +266,22 @@ PATH_PATTERN = re.compile(
 )
 FUNCTION_PATTERN = re.compile(r"\b([A-Za-z_][\w.]*)\s*\(\)")
 NUMBER_PATTERN = re.compile(r"(?<![\w])\d+(?:\.\d+)?%?")
-REPORT_JSON_SCHEMA = AIReport.model_json_schema()
+REPORT_JSON_SCHEMA = AIReport.model_json_schema(by_alias=True)
+
+
+def _plain_severity(value: object) -> Literal["Critical", "High", "Medium", "Low"]:
+    """Normalize legacy tier labels to the structured severity vocabulary."""
+    text = re.sub(r"[^\w ]", "", str(value or "")).strip()
+    for severity in ("Critical", "High", "Medium", "Low"):
+        if severity.lower() in text.lower():
+            return severity
+    return "Medium"
+
+
+def _impact_from_confidence(value: object) -> str:
+    """Convert a legacy confidence label to an impact label during migration."""
+    text = str(value or "").title()
+    return text if text in {"Low", "Medium", "High"} else "Medium"
 
 
 def _normal_path(path: str) -> str:
@@ -144,6 +338,11 @@ def validate_citations(report: AIReport, evidence: dict[str, Any]) -> tuple[AIRe
     """Remove unverified file/function/metric citations from a validated report."""
     known_files, known_functions, known_numbers = _known_citations(evidence)
     diagnostics: list[dict[str, str]] = []
+    known_dependencies = {
+        str(item).strip().lower()
+        for item in evidence.get("external_dependencies", [])
+        if str(item).strip()
+    }
 
     def clean_text(text: str, field_name: str) -> str:
         def clean_path(match: re.Match[str]) -> str:
@@ -194,53 +393,66 @@ def validate_citations(report: AIReport, evidence: dict[str, Any]) -> tuple[AIRe
         return value
 
     data = report.model_dump()
-    risks: list[dict[str, Any]] = []
-    for risk in data["risks"]:
-        file_path = _normal_path(risk["file"])
-        if file_path not in known_files:
-            diagnostics.append({
-                "stage": "report", "file": file_path, "severity": "warning",
-                "message": "Dropped risk whose file is absent from the evidence pack.",
-            })
-            continue
-        risk["file"] = file_path
-        risks.append(risk)
-    data["risks"] = risks
     cleaned = clean_value(data)
+    if report.health.score is not None and evidence.get("health_score") != report.health.score:
+        cleaned["health"]["score"] = None
+        diagnostics.append({
+            "stage": "report",
+            "file": "",
+            "severity": "warning",
+            "message": "Removed the health score because no matching composite score exists in the evidence pack.",
+        })
+    dependencies = []
+    for dependency in report.architecture.dependencies:
+        if dependency.strip().lower() in known_dependencies:
+            dependencies.append(dependency)
+        else:
+            diagnostics.append({
+                "stage": "report",
+                "file": "",
+                "severity": "warning",
+                "message": "Removed an unverified dependency claim from the structured report.",
+            })
+    cleaned["architecture"]["dependencies"] = dependencies
     return AIReport.model_validate(cleaned), diagnostics
 
 
 def _safe_default_report(evidence: dict[str, Any], reason: str | None = None) -> AIReport:
     """Construct an evidence-only report when AI generation is unavailable."""
     hotspots = evidence.get("top_hotspots", [])
-    recommendations = []
-    risks = []
-    testing_focus = []
-    for index, hotspot in enumerate(hotspots[:3]):
-        path = str(hotspot["rel_path"])
-        metrics = (
-            f"risk {hotspot.get('risk_score', 0)}, complexity {hotspot.get('max_cc', 0)}, "
-            f"and {hotspot.get('commit_count', 0)} commits"
+    concerns: list[Concern] = []
+    recommendations: list[str] = []
+    insights: list[KeyInsight] = []
+    for hotspot in hotspots[:3]:
+        path = _normal_path(str(hotspot.get("rel_path", "")))
+        if not path:
+            continue
+        metrics = []
+        for key, label in (("risk_score", "risk score"), ("max_cc", "maximum cyclomatic complexity"),
+                           ("commit_count", "commits"), ("bug_fix_count", "bug-fix commits")):
+            if hotspot.get(key) is not None:
+                metrics.append(f"{label} {hotspot[key]}")
+        evidence_text = f"{path}: " + ", ".join(metrics)
+        tier = _plain_severity(hotspot.get("tier"))
+        concerns.append(Concern(
+            severity=tier,
+            title=f"Measured hotspot: {path}",
+            description=(
+                f"The static analyzer ranked {path} as a {hotspot.get('tier', 'Low')} hotspot "
+                f"based on the reported metrics."
+            ),
+            evidence=[evidence_text],
+            recommendation="Review the measured risk components and add a focused regression check before changing this file.",
+        ))
+        insights.append(KeyInsight(
+            title=f"Review {path} before high-impact changes",
+            description=f"Measured hotspot metrics: {', '.join(metrics)}.",
+            impact="High" if tier in {"Critical", "High"} else "Medium",
+            evidence=[path, *metrics],
+        ))
+        recommendations.append(
+            f"Review {path} using its measured risk components and add a focused regression check before changing it."
         )
-        risks.append(Risk(
-            file=path,
-            severity=str(hotspot.get("tier", "Low")),
-            why=f"The measured {metrics} place this file among the highest-ranked hotspots.",
-            blast_radius="Static dependency impact is not established by this file-level score.",
-            failure_mode="A change could regress behavior in this hotspot; runtime effects were not measured.",
-        ))
-        recommendations.append(Recommendation(
-            priority=f"P{index + 1}",
-            action="Review the highest-ranked risk components and add a focused regression check before changing this file.",
-            target=path,
-            expected_benefit=f"Reduce change risk associated with the measured {metrics}.",
-            effort="S",
-            confidence="Medium",
-        ))
-        testing_focus.append(TestingFocus(
-            file_or_module=path,
-            reason=f"Prioritize this file because its measured {metrics}.",
-        ))
     limitations = [
         "Static analysis cannot establish runtime behavior, production failures, or test coverage.",
         "Maintainability index is available only for Python files.",
@@ -249,19 +461,35 @@ def _safe_default_report(evidence: dict[str, Any], reason: str | None = None) ->
         limitations.append("Git history is shallow or capped; lifetime churn may be incomplete.")
     if reason:
         limitations.append(reason)
+    critical_count = int(evidence.get("kpis", {}).get("critical_hotspots", 0) or 0)
+    health_rating: Literal["Healthy", "Watch", "Critical"] = (
+        "Critical" if critical_count else "Watch" if concerns else "Healthy"
+    )
     report = AIReport(
-        headline=f"{evidence.get('repo', {}).get('name', 'Repository')} has measurable static risk signals that need engineering review.",
-        health=Health(rating="Watch", rationale="The assessment is based on static metrics and available Git history only."),
-        purpose=f"Automated analysis of {evidence.get('repo', {}).get('name', 'the repository')} identified code structure, complexity, and change-history metrics.",
+        headline=f"{evidence.get('repo', {}).get('name', 'Repository')} analysis is limited to measured static and Git-history evidence.",
+        health=Health(
+            rating=health_rating,
+            score=None,
+            rationale="No composite health score is defined; this rating reflects only the available hotspot evidence.",
+        ),
+        purpose=Purpose(
+            summary=f"Static analysis of {evidence.get('repo', {}).get('name', 'the repository')} measured source structure, complexity, dependencies, and Git history.",
+            problem_solved="The available evidence does not establish the repository's user-facing problem.",
+            primary_functionality=[],
+        ),
         architecture=Architecture(
             summary="The available evidence describes file-level metrics and dependencies; it does not establish runtime architecture.",
-            strengths=[],
-            concerns=["Review high-risk files in context before making structural changes."],
+            components=[],
+            dependencies=[],
+            design_observations=[],
         ),
-        risks=risks,
-        recommendations=recommendations,
-        quick_wins=[item.action for item in recommendations[:3]],
-        testing_focus=testing_focus,
+        concerns=concerns,
+        key_insights=insights,
+        roadmap=Roadmap.model_validate({
+            "30_days": recommendations,
+            "60_days": [],
+            "90_days": [],
+        }),
         limitations=limitations,
     )
     return validate_citations(report, evidence)[0]
@@ -272,42 +500,80 @@ def build_fallback_report(evidence: dict[str, Any], reason: str | None = None) -
     return _safe_default_report(evidence, reason)
 
 
-def render_report_markdown(report: AIReport) -> str:
+def render_report_markdown(
+    report: AIReport,
+    diagnostics: list[dict[str, Any]] | None = None,
+) -> str:
     """Render the validated structured report as Markdown."""
     data = report.model_dump()
     sections = [
         f"# {data['headline']}",
-        f"## Health: {data['health']['rating']}\n\n{data['health']['rationale']}",
-        f"## Purpose\n\n{data['purpose']}",
+        f"## Executive summary\n\n**Health:** {data['health']['rating']}"
+        + (f" · **Score:** {data['health']['score']}/100" if data["health"]["score"] is not None else "")
+        + f"\n\n{data['health']['rationale']}",
+        "## Project purpose\n\n"
+        + f"{data['purpose']['summary']}\n\n"
+        + f"**Problem solved:** {data['purpose']['problem_solved'] or 'Not established by available evidence.'}\n\n"
+        + (
+            "\n".join(f"- {item}" for item in data["purpose"]["primary_functionality"])
+            if data["purpose"]["primary_functionality"] else "No primary functionality was verified."
+        ),
         f"## Architecture\n\n{data['architecture']['summary']}",
     ]
+    components = data["architecture"]["components"]
+    sections.append("### Components\n\n" + (
+        "\n".join(
+            f"- **{item['name']}** ({item['complexity']}): {item['responsibility']}"
+            + (f" — Files: {', '.join(item['files'])}" if item["files"] else "")
+            for item in components
+        ) if components else "No architecture components were verified."
+    ))
+    sections.append("### Dependencies\n\n" + (
+        "\n".join(f"- {item}" for item in data["architecture"]["dependencies"])
+        if data["architecture"]["dependencies"] else "No dependencies were verified."
+    ))
+    sections.append("### Design observations\n\n" + (
+        "\n".join(f"- {item}" for item in data["architecture"]["design_observations"])
+        if data["architecture"]["design_observations"] else "No design observations were returned."
+    ))
     for heading, items in (
-        ("Architectural strengths", data["architecture"]["strengths"]),
-        ("Architectural concerns", data["architecture"]["concerns"]),
-        ("Key insights", data["key_insights"]),
-        ("Risks", data["risks"]),
-        ("Recommendations", data["recommendations"]),
-        ("Quick wins", data["quick_wins"]),
-        ("Testing focus", data["testing_focus"]),
-        ("Limitations", data["limitations"]),
+        ("Strengths", data["strengths"]),
+        ("Risk assessment", data["concerns"]),
+        ("Key technical insights", data["key_insights"]),
     ):
-        if not items:
-            continue
         rendered = []
         for item in items:
-            if isinstance(item, str):
-                rendered.append(f"- {item}")
-            elif isinstance(item, dict):
-                rendered.append("- " + "; ".join(f"{key}: {value}" for key, value in item.items() if value))
-        sections.append(f"## {heading}\n\n" + "\n".join(rendered))
+            if heading == "Strengths":
+                rendered.append(f"- **{item['title']}**: {item['description']}")
+                evidence = item["evidence"]
+            elif heading == "Risk assessment":
+                rendered.append(
+                    f"- **{item['severity']} — {item['title']}**: {item['description']} "
+                    f"Recommendation: {item['recommendation'] or 'Review against measured evidence.'}"
+                )
+                evidence = item["evidence"]
+            else:
+                rendered.append(f"- **{item['title']}** ({item['impact']} impact): {item['description']}")
+                evidence = item["evidence"]
+            if evidence:
+                rendered[-1] += f"\n  - Evidence: {'; '.join(evidence)}"
+        sections.append(f"## {heading}\n\n" + ("\n".join(rendered) if rendered else "No verified items."))
+
     roadmap = data["roadmap"]
-    sections.append(
-        "## Roadmap\n\n"
-        + "\n".join(
-            f"- **{days} days:** " + ("; ".join(actions) if actions else "No evidence-specific item.")
-            for days, actions in ((30, roadmap["days_30"]), (60, roadmap["days_60"]), (90, roadmap["days_90"]))
-        )
+    sections.extend(
+        f"## Next {days} days\n\n" + ("\n".join(f"- {action}" for action in actions) if actions else "No evidence-specific action was established.")
+        for days, actions in ((30, roadmap["days_30"]), (60, roadmap["days_60"]), (90, roadmap["days_90"]))
     )
+    quality_lines = [
+        f"- {item.get('severity', 'info')} · {item.get('stage', 'analysis')}"
+        + (f" · {item['file']}" if item.get("file") else "")
+        + f": {item.get('message', '')}"
+        for item in diagnostics or []
+    ]
+    quality_lines.extend(f"- Limitation: {item}" for item in data["limitations"])
+    sections.append("## Limitations and data quality\n\n" + (
+        "\n".join(quality_lines) if quality_lines else "No additional limitations were recorded."
+    ))
     return "\n\n".join(sections)
 
 
@@ -352,25 +618,81 @@ def repair_json_response(raw: str) -> dict[str, Any]:
 
 
 def _markdown_fallback(raw: str) -> dict[str, Any]:
-    """Convert markdown headings into a minimal valid report object."""
-    sections: dict[str, str] = {}
+    """Convert recognizable Markdown report sections without showing raw output."""
+    sections: dict[str, list[str]] = {}
     current = "headline"
-    for line in raw.splitlines():
-        if line.startswith("#"):
-            current = line.lstrip("# ").strip().lower()
-            sections.setdefault(current, "")
-        else:
-            sections[current] = (sections.get(current, "") + " " + line.strip()).strip()
+    for line in raw.strip().splitlines():
+        heading = re.match(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$", line)
+        if heading:
+            current = heading.group(1).strip().lower()
+            sections.setdefault(current, [])
+        elif line.strip():
+            sections.setdefault(current, []).append(line.strip())
+
+    def find_section(*terms: str) -> str:
+        for heading, lines in sections.items():
+            if any(term in heading for term in terms):
+                return " ".join(line.lstrip("-* ").strip() for line in lines)
+        return ""
+
+    def find_items(*terms: str) -> list[str]:
+        items: list[str] = []
+        for heading, lines in sections.items():
+            if any(term in heading for term in terms):
+                items.extend(line.lstrip("-* ").strip() for line in lines if line.strip())
+        return items
+
+    first_heading = re.search(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$", raw, re.MULTILINE)
+    title = first_heading.group(1).strip() if first_heading else ""
+    headline = find_section("headline", "executive summary") or title
+    if not headline:
+        headline = next((key.title() for key in sections if key != "headline"), "Repository assessment")
+
+    purpose = find_section("purpose", "what this codebase does", "project overview")
+    architecture = find_section("architecture")
+    strengths = find_items("strength")
+    concerns = find_items("risk", "concern")
+    insights = find_items("insight")
+    limitations = find_items("limitation", "data quality")
+    roadmap_30 = find_items("30 day", "next 30", "quick win")
+    roadmap_60 = find_items("60 day", "next 60")
+    roadmap_90 = find_items("90 day", "next 90")
+    recognized = bool(purpose or architecture or strengths or concerns or insights or limitations
+                      or roadmap_30 or roadmap_60 or roadmap_90)
+    if not recognized:
+        raise ValueError("Response is neither valid JSON nor a recognizable Markdown report.")
+
     return {
-        "headline": sections.get("headline", "Repository analysis returned non-JSON output."),
-        "health": {"rating": "Watch", "rationale": "The model returned markdown rather than validated JSON."},
-        "purpose": sections.get("purpose", "Purpose could not be parsed from the model response."),
-        "architecture": {
-            "summary": sections.get("architecture", "Architecture could not be parsed from the model response."),
-            "strengths": [],
-            "concerns": [],
+        "headline": headline,
+        "health": {"rating": "Watch", "score": None, "rationale": "The model returned Markdown; health details were not provided in structured form."},
+        "purpose": {
+            "summary": purpose or "Purpose was not present in the Markdown response.",
+            "problem_solved": "",
+            "primary_functionality": [],
         },
-        "limitations": ["The model response was repaired from markdown; confidence is reduced."],
+        "architecture": {
+            "summary": architecture or "Architecture was not present in the Markdown response.",
+            "components": [],
+            "dependencies": [],
+            "design_observations": [],
+        },
+        "strengths": [
+            {"title": item.split(":", 1)[0][:100], "description": item, "evidence": []}
+            for item in strengths
+        ],
+        "concerns": [
+            {"severity": "Medium", "title": item.split(":", 1)[0][:100], "description": item, "evidence": []}
+            for item in concerns
+        ],
+        "key_insights": [
+            {"title": item.split(":", 1)[0][:100], "description": item, "impact": "Medium", "evidence": []}
+            for item in insights
+        ],
+        "roadmap": {"30_days": roadmap_30, "60_days": roadmap_60, "90_days": roadmap_90},
+        "limitations": [
+            *limitations,
+            "The model returned Markdown; unavailable structured details were not inferred.",
+        ],
     }
 
 
@@ -480,6 +802,7 @@ def build_evidence_pack(
         "hub_modules": graph.get("hub_modules", [])[:15],
         "ownership_outliers": ownership,
         "temporal_coupling": churn.get("temporal_coupling", [])[:10],
+        "external_dependencies": graph.get("external_packages", [])[:100],
         "package_aggregates": package_aggregates[:30],
         "language_and_role_breakdown": {
             "languages": scan.get("language_breakdown", {}),
@@ -524,15 +847,12 @@ def _fit_evidence_budget(evidence: dict[str, Any], budget_tokens: int, model: st
 
 
 def _parse_ai_report(raw: str) -> AIReport:
-    """Parse JSON or repair a markdown response into the report schema."""
+    """Parse JSON or convert a recognizable Markdown report into the schema."""
     try:
         value = repair_json_response(raw)
     except (ValueError, json.JSONDecodeError):
         value = _markdown_fallback(raw)
-    try:
-        return AIReport.model_validate(value)
-    except ValidationError:
-        return AIReport.model_validate(_markdown_fallback(raw))
+    return AIReport.model_validate(value)
 
 
 def _prompt_for(evidence: dict[str, Any]) -> str:
@@ -543,6 +863,23 @@ def _prompt_for(evidence: dict[str, Any]) -> str:
         + "\n\nOUTPUT SCHEMA (JSON Schema):\n"
         + json.dumps(REPORT_JSON_SCHEMA, ensure_ascii=False, separators=(",", ":"))
     )
+
+
+def _safe_response_for_log(raw: str) -> str:
+    """Redact common credential formats before retaining model output in logs."""
+    safe = re.sub(
+        r"(?i)\b(api[_-]?key|access[_-]?token|password|secret|authorization)"
+        r"(\s*[:=]\s*)([\"']?)[^\s,\"'}]+",
+        r"\1\2[REDACTED]",
+        raw,
+    )
+    safe = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+", "Bearer [REDACTED]", safe)
+    safe = re.sub(
+        r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b",
+        "[REDACTED]",
+        safe,
+    )
+    return safe[:12_000]
 
 
 def generate_structured_report(
@@ -557,17 +894,69 @@ def generate_structured_report(
     input_budget = max(1000, int(context_length * 0.60) - output_reserve)
     fitted, truncated = _fit_evidence_budget(evidence, input_budget, model)
     diagnostics: list[dict[str, str]] = []
-    try:
-        if not truncated:
-            raw = llm_client.generate(
-                _prompt_for(fitted),
-                max_tokens=output_reserve,
+    call_count = 0
+
+    def generate_and_parse(prompt_evidence: dict[str, Any], max_tokens: int) -> AIReport:
+        nonlocal call_count
+        raw_response = llm_client.generate(
+            _prompt_for(prompt_evidence),
+            max_tokens=max_tokens,
+            system_prompt=SYSTEM_PROMPT,
+            json_mode=True,
+        )
+        call_count += 1
+        try:
+            report = _parse_ai_report(raw_response)
+        except (ValidationError, ValueError, TypeError, json.JSONDecodeError) as exc:
+            logger.warning(
+                "Structured report response failed validation (%s); response=%s",
+                type(exc).__name__,
+                _safe_response_for_log(str(raw_response)),
+            )
+            diagnostics.append({
+                "stage": "report",
+                "file": "",
+                "severity": "warning",
+                "message": "The model response did not match the report schema; a schema-repair retry was requested.",
+            })
+            if call_count >= 8:
+                raise ValueError("Structured report remained invalid after the bounded repair budget.") from exc
+            repair_prompt = (
+                _prompt_for(prompt_evidence)
+                + "\n\nThe previous response failed JSON/schema validation. Generate a corrected report "
+                "using only the evidence above. Return all required sections as valid JSON."
+            )
+            raw_response = llm_client.generate(
+                repair_prompt,
+                max_tokens=max_tokens,
                 system_prompt=SYSTEM_PROMPT,
                 json_mode=True,
             )
+            call_count += 1
+            try:
+                report = _parse_ai_report(raw_response)
+            except (ValidationError, ValueError, TypeError, json.JSONDecodeError) as repair_exc:
+                logger.warning(
+                    "Structured report repair failed (%s); response=%s",
+                    type(repair_exc).__name__,
+                    _safe_response_for_log(str(raw_response)),
+                )
+                raise ValueError("The model could not produce a valid structured report.") from repair_exc
+        if re.search(r"^\s*#{1,6}\s", str(raw_response), re.MULTILINE):
+            diagnostics.append({
+                "stage": "report",
+                "file": "",
+                "severity": "warning",
+                "message": "The Markdown response was converted to structured sections; omitted details remain unavailable.",
+            })
+        return report
+
+    try:
+        if not truncated:
+            report = generate_and_parse(fitted, output_reserve)
         else:
             package_outputs = []
-            packages = evidence.get("package_aggregates", [])[:7]
+            packages = evidence.get("package_aggregates", [])[:3]
             global_paths = {
                 item.get("rel_path") for item in evidence.get("top_hotspots", [])
             }
@@ -583,15 +972,10 @@ def generate_structured_report(
                     ],
                     "global_hotspot_paths": sorted(global_paths),
                 }
-                raw_map = llm_client.generate(
-                    _prompt_for(package_evidence),
-                    max_tokens=min(1000, output_reserve),
-                    system_prompt=SYSTEM_PROMPT,
-                    json_mode=True,
-                )
+                map_report = generate_and_parse(package_evidence, min(1000, output_reserve))
                 package_outputs.append({
                     "package": package_name,
-                    "report": _parse_ai_report(raw_map).model_dump(),
+                    "report": map_report.model_dump(mode="json", by_alias=True),
                 })
             reduce_evidence = {
                 "global_kpis": evidence.get("kpis", {}),
@@ -599,20 +983,18 @@ def generate_structured_report(
                 "map_findings": package_outputs,
                 "data_quality": evidence.get("data_quality", {}),
             }
-            raw = llm_client.generate(
-                _prompt_for(reduce_evidence),
-                max_tokens=output_reserve,
-                system_prompt=SYSTEM_PROMPT,
-                json_mode=True,
-            )
+            report = generate_and_parse(reduce_evidence, output_reserve)
     except Exception as exc:
+        logger.warning(
+            "AI report generation unavailable (%s); response processing failed safely.",
+            type(exc).__name__,
+        )
         diagnostics.append({
             "stage": "report", "file": "", "severity": "warning",
             "message": f"AI report generation failed ({type(exc).__name__}); generated evidence-only fallback.",
         })
         return _safe_default_report(evidence, "AI synthesis was unavailable; deterministic evidence-only findings are shown."), diagnostics
 
-    report = _parse_ai_report(raw)
     report, citation_diagnostics = validate_citations(report, evidence)
     diagnostics.extend(citation_diagnostics)
     if truncated:

@@ -304,7 +304,8 @@ export const AnalysisDashboardPage: React.FC = () => {
               <AiReportTab
                 analysisId={analysis.id}
                 repoName={analysis.repo_name}
-                reportText={analysis.report_text}
+                report={result.report_json ?? null}
+                diagnostics={result.diagnostics ?? []}
                 reportStatus={analysis.report_status}
                 onReportUpdated={() => refetch()}
               />
