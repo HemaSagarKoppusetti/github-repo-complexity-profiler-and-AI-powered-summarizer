@@ -20,7 +20,7 @@ A production-quality full-stack web application that autonomously clones, profil
   4. **AST Dependency Graph:** Abstract Syntax Tree module resolution, circular dependency detection (Johnson's algorithm), and hub module identification.
   5. **Single-Pass Git Churn:** High-performance single-pass streaming parser calculating commit frequency, author counts, and repository age.
   6. **Hotspot Risk Engine:** Multi-factor risk scoring identifying files with high churn and low maintainability.
-  7. **AI Executive Summary:** Automated architectural critique, top risk highlights, and refactoring recommendations powered by OpenRouter LLMs.
+  7. **Structured AI Assessment:** A validated architectural and risk report rendered as dashboard sections, with evidence, limitations, and a 30/60/90-day roadmap. Invalid model output is repaired or replaced with an evidence-only fallback; raw model text is never shown.
 - **Modern Interactive Dashboard:**
   - **Live Progress Stepper:** Real-time Server-Sent Events (SSE) streaming stage percentage and diagnostic messages.
   - **KPI Cards:** Total files, LOC, commits, maintainability score, and circular dependency counts.
@@ -28,7 +28,7 @@ A production-quality full-stack web application that autonomously clones, profil
   - **Complexity Charts:** Recharts bar distributions of CC ranks and top complex functions.
   - **Interactive Dependency Canvas:** Native Cytoscape.js directed graph with node sizing by in-degree, red cycle highlighting, neighbor illumination, and module search.
   - **History & Comparison:** Searchable past analyses table and side-by-side KPI comparison tool.
-  - **Multi-Format Exports:** Download reports as formatted Markdown, executive PDF documents, or raw JSON.
+  - **Multi-Format Exports:** Download chart-rich PDF, self-contained HTML, editable DOCX, Markdown, and raw JSON reports.
 
 ---
 
@@ -36,7 +36,7 @@ A production-quality full-stack web application that autonomously clones, profil
 
 | Layer | Technologies |
 |---|---|
-| **Backend** | Python 3.11+, FastAPI, Pydantic v2, SQLModel / SQLAlchemy, SQLite (`data/profiler.db`), Radon, NetworkX, GitPython, fpdf2, Ruff |
+| **Backend** | Python 3.11+, FastAPI, Pydantic v2, SQLAlchemy, SQLite (`data/profiler.db`), Radon, NetworkX, GitPython, ReportLab, python-docx, Matplotlib, Ruff |
 | **Frontend** | React 18, TypeScript, Vite, Tailwind CSS, TanStack Query v5, React Router v6, Cytoscape.js + Dagre, Recharts, Lucide Icons, Vitest |
 | **Containers** | Docker, Docker Compose, Multi-stage builds |
 
@@ -129,6 +129,17 @@ RATE_LIMIT_PER_MINUTE=30
 ```bash
 cd frontend
 npx vitest run
+```
+
+### Export Reports from Analysis JSON
+```powershell
+.\venv\Scripts\python.exe -m core.exporters .\analysis.json --formats pdf,html,docx --out .\reports\
+```
+The same renderers power the dashboard's PDF, HTML, and DOCX download links. HTML exports are self-contained and include available charts inline.
+
+### Benchmark Analysis Stages
+```powershell
+.\venv\Scripts\python.exe .\scripts\benchmark.py .\path\to\local\repository
 ```
 
 ### Run Full End-to-End Smoke Test

@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import tempfile
 import threading
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -19,11 +21,20 @@ from fastapi import (
     status,
 )
 from fastapi.responses import StreamingResponse
+from pydantic import ValidationError
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.core.cloner import parse_repo_name
+from app.core.exporters import export_report
+from app.core.summariser import (
+    AIReport,
+    build_evidence_pack,
+    build_fallback_report,
+    render_report_markdown,
+    validate_citations,
+)
 from app.db.database import get_db
 from app.db.models import Analysis
 from app.schemas.analysis import (
@@ -34,12 +45,42 @@ from app.schemas.analysis import (
     PaginatedResponse,
 )
 from app.services.events import event_broadcaster
-from app.services.pdf import generate_pdf_report
 from app.services.pipeline import regenerate_llm_report, run_analysis
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/analyses", tags=["Analyses"])
+
+
+def _normalize_stored_report(result: dict[str, Any], repo_name: str) -> AIReport:
+    """Validate/migrate a stored report and attach citations to current evidence."""
+    evidence = build_evidence_pack(
+        repo_name,
+        result.get("manifest", {}),
+        result.get("complexity", {}),
+        result.get("churn", {}),
+        result.get("graph", {}),
+        result.get("hotspots", {}),
+        result.get("diagnostics", []),
+    )
+    try:
+        report = AIReport.model_validate(result.get("report_json") or {})
+    except (ValidationError, TypeError, ValueError) as exc:
+        report = build_fallback_report(
+            evidence,
+            f"Stored AI report was invalid ({type(exc).__name__}); showing measured evidence only.",
+        )
+        result.setdefault("diagnostics", []).append({
+            "stage": "report",
+            "file": "",
+            "severity": "warning",
+            "message": "Stored report data failed schema validation and was replaced with an evidence-only report.",
+        })
+        return report
+    report, citation_diagnostics = validate_citations(report, evidence)
+    if citation_diagnostics:
+        result.setdefault("diagnostics", []).extend(citation_diagnostics)
+    return report
 
 
 def _extract_key_metrics(analysis: Analysis) -> AnalysisKeyMetrics | None:
@@ -195,6 +236,13 @@ def get_analysis(
             detail={"code": "NOT_FOUND", "message": f"Analysis '{analysis_id}' not found"},
         )
 
+    result = item.get_result()
+    report_text = item.report_text
+    if isinstance(result, dict) and item.status == "completed":
+        report = _normalize_stored_report(result, item.repo_name)
+        result["report_json"] = report.model_dump(mode="json", by_alias=True)
+        report_text = render_report_markdown(report, result.get("diagnostics", []))
+
     return AnalysisDetail(
         id=item.id,
         github_url=item.github_url,
@@ -204,11 +252,11 @@ def get_analysis(
         percent=item.percent,
         error=item.error,
         report_status=item.report_status,
-        report_text=item.report_text,
+        report_text=report_text,
         created_at=item.created_at,
         completed_at=item.completed_at,
         duration_seconds=item.duration_seconds,
-        result=item.get_result(),
+        result=result,
     )
 
 
@@ -249,26 +297,29 @@ def download_markdown_report(
             detail={"code": "NOT_FOUND", "message": f"Analysis '{analysis_id}' not found"},
         )
 
-    if not item.report_text:
+    result_data = item.get_result()
+    if not result_data:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={"code": "REPORT_NOT_AVAILABLE", "message": "Report text has not been generated for this analysis"},
         )
 
+    report = _normalize_stored_report(result_data, item.repo_name)
+    content = render_report_markdown(report, result_data.get("diagnostics", []))
     filename = f"{item.repo_name}_report.md"
     return Response(
-        content=item.report_text,
+        content=content,
         media_type="text/markdown",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 
-@router.get("/{analysis_id}/report.pdf")
-def download_pdf_report(
+def _download_report_export(
     analysis_id: str,
+    fmt: str,
     db: Session = Depends(get_db),
 ) -> Response:
-    """Downloads an executive summary and analysis report as a formatted PDF."""
+    """Render a report using the shared export model."""
     item = db.query(Analysis).filter(Analysis.id == analysis_id).first()
     if not item:
         raise HTTPException(
@@ -283,18 +334,55 @@ def download_pdf_report(
             detail={"code": "DATA_NOT_AVAILABLE", "message": "Analysis data is not yet available"},
         )
 
-    pdf_bytes = generate_pdf_report(
-        analysis_data=result_data,
-        repo_name=item.repo_name,
-        report_text=item.report_text,
-    )
+    try:
+        report = _normalize_stored_report(result_data, item.repo_name)
+        result_data["report_json"] = report.model_dump(mode="json", by_alias=True)
+        with tempfile.TemporaryDirectory(prefix="profiler-report-") as directory:
+            output_path = export_report(
+                {"repo_name": item.repo_name, "data": result_data},
+                fmt,
+                directory,
+            )
+            file_bytes = output_path.read_bytes()
+    except Exception as exc:
+        logger.exception("Report export failed for analysis %s (%s).", analysis_id, fmt)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "code": "EXPORT_FAILED",
+                "message": f"The {fmt.upper()} report could not be generated.",
+            },
+        ) from exc
 
-    filename = f"{item.repo_name}_report.pdf"
+    safe_repo_name = re.sub(r"[^A-Za-z0-9._-]+", "_", item.repo_name).strip("._")
+    filename = f"{safe_repo_name or 'repository'}_report.{fmt}"
     return Response(
-        content=pdf_bytes,
-        media_type="application/pdf",
+        content=file_bytes,
+        media_type={
+            "pdf": "application/pdf",
+            "html": "text/html",
+            "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        }[fmt],
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@router.get("/{analysis_id}/report.pdf")
+def download_pdf_report(analysis_id: str, db: Session = Depends(get_db)) -> Response:
+    """Download a chart-rich PDF report."""
+    return _download_report_export(analysis_id, "pdf", db)
+
+
+@router.get("/{analysis_id}/report.html")
+def download_html_report(analysis_id: str, db: Session = Depends(get_db)) -> Response:
+    """Download the self-contained HTML report."""
+    return _download_report_export(analysis_id, "html", db)
+
+
+@router.get("/{analysis_id}/report.docx")
+def download_docx_report(analysis_id: str, db: Session = Depends(get_db)) -> Response:
+    """Download the editable DOCX report."""
+    return _download_report_export(analysis_id, "docx", db)
 
 
 @router.get("/{analysis_id}/export.json")
@@ -311,6 +399,9 @@ def download_raw_json(
         )
 
     result_data = item.get_result() or {}
+    if isinstance(result_data, dict) and item.status == "completed":
+        report = _normalize_stored_report(result_data, item.repo_name)
+        result_data["report_json"] = report.model_dump(mode="json", by_alias=True)
     export_payload = {
         "id": item.id,
         "github_url": item.github_url,
@@ -320,7 +411,7 @@ def download_raw_json(
         "completed_at": item.completed_at.isoformat() if item.completed_at else None,
         "duration_seconds": item.duration_seconds,
         "report_status": item.report_status,
-        "report_text": item.report_text,
+        "report_json": result_data.get("report_json"),
         "data": result_data,
     }
 

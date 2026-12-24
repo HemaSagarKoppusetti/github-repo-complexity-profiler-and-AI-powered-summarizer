@@ -1,6 +1,58 @@
 export type AnalysisStatus = 'queued' | 'running' | 'completed' | 'failed';
 export type ReportStatus = 'pending' | 'completed' | 'failed' | 'skipped';
 
+export type ReportImpact = 'Low' | 'Medium' | 'High';
+export type ReportSeverity = ReportImpact | 'Critical';
+
+export interface StructuredReport {
+  headline: string;
+  health: {
+    rating: 'Healthy' | 'Watch' | 'Critical';
+    score: number | null;
+    rationale: string;
+  };
+  purpose: {
+    summary: string;
+    problem_solved: string;
+    primary_functionality: string[];
+  };
+  architecture: {
+    summary: string;
+    components: Array<{
+      name: string;
+      responsibility: string;
+      files: string[];
+      complexity: 'Low' | 'Medium' | 'High';
+    }>;
+    dependencies: string[];
+    design_observations: string[];
+  };
+  strengths: Array<{
+    title: string;
+    description: string;
+    evidence: string[];
+  }>;
+  concerns: Array<{
+    severity: ReportSeverity;
+    title: string;
+    description: string;
+    evidence: string[];
+    recommendation: string;
+  }>;
+  key_insights: Array<{
+    title: string;
+    description: string;
+    impact: ReportImpact;
+    evidence: string[];
+  }>;
+  roadmap: {
+    '30_days': string[];
+    '60_days': string[];
+    '90_days': string[];
+  };
+  limitations: string[];
+}
+
 export interface KeyMetrics {
   total_files: number;
   total_loc: number;
@@ -177,6 +229,14 @@ export interface ManifestData {
   total_python_files: number;
   truncated?: boolean;
   warning?: string | null;
+  diagnostics?: DataQualityDiagnostic[];
+}
+
+export interface DataQualityDiagnostic {
+  stage: string;
+  file?: string;
+  severity: string;
+  message: string;
 }
 
 export interface FullAnalysisResult {
@@ -187,7 +247,9 @@ export interface FullAnalysisResult {
   graph: GraphData;
   churn: ChurnData;
   hotspots: HotspotsData;
+  report_json?: StructuredReport | null;
   duration_seconds: number;
+  diagnostics?: DataQualityDiagnostic[];
 }
 
 export interface AnalysisDetail {
